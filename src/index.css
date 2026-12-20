@@ -1,0 +1,72 @@
+@import "tailwindcss";
+
+@theme {
+  --font-display: "Oswald", "Arial Narrow", "Helvetica Neue", Impact, sans-serif;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+  margin: 0;
+  background: #000;
+  overflow: hidden;
+  font-family: "Rajdhani", "Segoe UI", system-ui, sans-serif;
+}
+
+canvas {
+  display: block;
+  image-rendering: auto;
+}
+
+@keyframes drip {
+  0% {
+    height: 0;
+    opacity: 0.95;
+  }
+  45% {
+    height: 90px;
+    opacity: 0.95;
+  }
+  80% {
+    height: 120px;
+    opacity: 0.6;
+  }
+  100% {
+    height: 0;
+    opacity: 0;
+  }
+}
+
+.drip {
+  animation-name: drip;
+  animation-iteration-count: infinite;
+  animation-timing-function: cubic-bezier(0.5, 0, 0.7, 1);
+  filter: drop-shadow(0 0 6px rgba(180, 10, 20, 0.6));
+}
+
+@keyframes load {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(300%);
+  }
+}
+
+input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 14px;
+  width: 14px;
+  border-radius: 9999px;
+  background: #ef4444;
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.7);
+}
+input[type="range"]::-moz-range-thumb {
+  height: 14px;
+  width: 14px;
+  border: none;
+  border-radius: 9999px;
+  background: #ef4444;
+}
