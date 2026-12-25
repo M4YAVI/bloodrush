@@ -9,8 +9,28 @@ import swordSlashSfxUrl from '../assets/sfx/sword_slash.mp3';
 import swordSlash2SfxUrl from '../assets/sfx/sword_slash2.mp3';
 import swordHitSfxUrl from '../assets/sfx/sword_hit.mp3';
 import swordGoreSfxUrl from '../assets/sfx/sword_gore.mp3';
+import zombieGroan1Url from '../assets/sfx/zombie_groan1.mp3';
+import zombieGroan2Url from '../assets/sfx/zombie_groan2.mp3';
+import zombieRoar1Url from '../assets/sfx/zombie_roar1.mp3';
+import zombieRoar2Url from '../assets/sfx/zombie_roar2.mp3';
+import zombieAttackUrl from '../assets/sfx/zombie_attack.mp3';
+import zombieDeathUrl from '../assets/sfx/zombie_death.mp3';
+import goreSquishUrl from '../assets/sfx/gore_squish.mp3';
+import alarmSfxUrl from '../assets/sfx/alarm.mp3';
+import shieldClang1Url from '../assets/sfx/shield_clang1.mp3';
+import shieldClang2Url from '../assets/sfx/shield_clang2.mp3';
+import alienLaserUrl from '../assets/sfx/alien_laser.mp3';
+import trexRoarUrl from '../assets/sfx/trex_roar.mp3';
+import wolfGrowlUrl from '../assets/sfx/wolf_growl.mp3';
+import magicCastUrl from '../assets/sfx/magic_cast.mp3';
+import magicBoltUrl from '../assets/sfx/magic_bolt.mp3';
+import fireballUrl from '../assets/sfx/fireball.mp3';
+import witchCackleUrl from '../assets/sfx/witch_cackle.mp3';
+import demonRoarUrl from '../assets/sfx/demon_roar.mp3';
+import demonKingLaughUrl from '../assets/sfx/demon_king_laugh.mp3';
+import skeletonRoarUrl from '../assets/sfx/skeleton_roar.mp3';
 
-export type GunSfxKind = 'pistol' | 'shotgun' | 'rifle' | 'sniper';
+export type GunSfxKind = 'pistol' | 'shotgun' | 'rifle' | 'sniper' | 'staff' | 'revolver';
 
 type SampleKey =
   | 'pistol'
@@ -22,7 +42,27 @@ type SampleKey =
   | 'sword_slash'
   | 'sword_slash2'
   | 'sword_hit'
-  | 'sword_gore';
+  | 'sword_gore'
+  | 'zombie_groan1'
+  | 'zombie_groan2'
+  | 'zombie_roar1'
+  | 'zombie_roar2'
+  | 'zombie_attack'
+  | 'zombie_death'
+  | 'gore_squish'
+  | 'alarm'
+  | 'shield_clang1'
+  | 'shield_clang2'
+  | 'alien_laser'
+  | 'trex_roar'
+  | 'wolf_growl'
+  | 'magic_cast'
+  | 'magic_bolt'
+  | 'fireball'
+  | 'witch_cackle'
+  | 'demon_roar'
+  | 'demon_king_laugh'
+  | 'skeleton_roar';
 
 const SAMPLE_URLS: Record<SampleKey, string> = {
   pistol: pistolSfxUrl,
@@ -35,6 +75,26 @@ const SAMPLE_URLS: Record<SampleKey, string> = {
   sword_slash2: swordSlash2SfxUrl,
   sword_hit: swordHitSfxUrl,
   sword_gore: swordGoreSfxUrl,
+  zombie_groan1: zombieGroan1Url,
+  zombie_groan2: zombieGroan2Url,
+  zombie_roar1: zombieRoar1Url,
+  zombie_roar2: zombieRoar2Url,
+  zombie_attack: zombieAttackUrl,
+  zombie_death: zombieDeathUrl,
+  gore_squish: goreSquishUrl,
+  alarm: alarmSfxUrl,
+  shield_clang1: shieldClang1Url,
+  shield_clang2: shieldClang2Url,
+  alien_laser: alienLaserUrl,
+  trex_roar: trexRoarUrl,
+  wolf_growl: wolfGrowlUrl,
+  magic_cast: magicCastUrl,
+  magic_bolt: magicBoltUrl,
+  fireball: fireballUrl,
+  witch_cackle: witchCackleUrl,
+  demon_roar: demonRoarUrl,
+  demon_king_laugh: demonKingLaughUrl,
+  skeleton_roar: skeletonRoarUrl,
 };
 
 interface Opt {
@@ -348,12 +408,13 @@ export class Sfx {
     }
   }
 
-  /** Real recorded gore cleave + brutal bone-snap & arterial gush for dismemberment */
+  /** Real recorded gore cleave + wet squish + brutal bone-snap & arterial gush for dismemberment */
   sever(kind: 'head' | 'armL' | 'armR' | 'legL' | 'legR' | 'torso', pan = 0) {
     if (!this.ok('sever', 35)) return;
     const heavy = kind === 'head' || kind === 'torso';
     const p = rand(0.9, 1.08);
     this.playSample('sword_gore', heavy ? 1.15 : 0.92, heavy ? rand(0.84, 0.96) : p, { pan, rev: 0.24 });
+    this.playSample('gore_squish', heavy ? 0.95 : 0.72, rand(0.88, 1.14), { pan, rev: 0.16 });
     // crisp double bone snap layered on top!
     this.burst(this.snapBuf, heavy ? 0.8 : 0.62, 1.35 * p, { pan, filter: { type: 'bandpass', f0: 2600, q: 1.1 } });
     this.burst(this.snapBuf, heavy ? 0.58 : 0.45, 1.85 * p, { pan, delay: 0.022, filter: { type: 'highpass', f0: 1800 } });
@@ -384,8 +445,17 @@ export class Sfx {
     this.tone('sine', 125 * p, 34, 0.16, 0.85, { pan });
   }
 
-  /** Real studio-recorded firearm gunshots (9mm Walther PPQ, 12g Mossberg, AK-47, Mosin Nagant) */
+  /** Real studio-recorded firearm gunshots + magic staff & revolver */
   gun(kind: GunSfxKind = 'pistol') {
+    if (kind === 'staff') {
+      this.fireballCast(1.05, 0);
+      this.magicCast(0.8, 0);
+      return;
+    }
+    if (kind === 'revolver') {
+      this.revolverShot(1.2, 0);
+      return;
+    }
     const gap = kind === 'rifle' ? 40 : 48;
     if (!this.ok('gun', gap)) return;
     const p = rand(0.95, 1.05);
@@ -471,7 +541,9 @@ export class Sfx {
   }
 
   groan(pitch = 1, vol = 1, pan = 0) {
-    if (!this.ok('groan', 140)) return;
+    if (!this.ok('groan', 200)) return;
+    const key: SampleKey = Math.random() < 0.5 ? 'zombie_groan1' : 'zombie_groan2';
+    if (this.playSample(key, 0.52 * vol, pitch * rand(0.88, 1.08), { pan, rev: 0.35 })) return;
     const f = rand(70, 100) * pitch;
     this.tone('sawtooth', f * 1.3, f * 0.7, 1.0, 0.25 * vol, {
       pan,
@@ -483,7 +555,9 @@ export class Sfx {
   }
 
   roar(vol = 1, pan = 0) {
-    if (!this.ok('roar', 200)) return;
+    if (!this.ok('roar', 240)) return;
+    const key: SampleKey = Math.random() < 0.5 ? 'zombie_roar1' : 'zombie_roar2';
+    if (this.playSample(key, 0.65 * vol, rand(0.88, 1.08), { pan, rev: 0.32 })) return;
     const f = rand(95, 140);
     this.tone('sawtooth', f * 1.6, f * 0.8, 0.45, 0.35 * vol, {
       pan,
@@ -494,8 +568,98 @@ export class Sfx {
     this.noise(0.4, 0.3 * vol, { pan, attack: 0.03, filter: { type: 'bandpass', f0: 1500, f1: 600, q: 1.2 } });
   }
 
+  zombieAttack(vol = 1, pan = 0) {
+    if (!this.ok('zatk', 220)) return;
+    if (this.playSample('zombie_attack', 0.6 * vol, rand(0.92, 1.15), { pan, rev: 0.22 })) return;
+    this.roar(vol * 0.8, pan);
+  }
+
+  alarm(vol = 1, pan = 0, isSiren = false) {
+    if (!this.ok('alarm', 650)) return;
+    if (this.playSample('alarm', (isSiren ? 0.72 : 0.58) * vol, isSiren ? 0.78 : 1.12, { pan, rev: 0.52 })) return;
+    this.tone('square', isSiren ? 620 : 880, isSiren ? 960 : 660, 0.45, 0.2 * vol, { pan, rev: 0.4 });
+  }
+
+  alienLaser(heavy = false, vol = 1, pan = 0) {
+    if (!this.ok('laser', 65)) return;
+    if (this.playSample('alien_laser', (heavy ? 0.72 : 0.56) * vol, heavy ? rand(0.75, 0.88) : rand(0.95, 1.18), { pan, rev: 0.25 })) return;
+    this.tone('sawtooth', heavy ? 780 : 1240, 180, 0.16, 0.28 * vol, { pan });
+  }
+
+  dinoRoar(big = false, vol = 1, pan = 0) {
+    if (!this.ok('dino', 420)) return;
+    if (this.playSample('trex_roar', (big ? 0.95 : 0.65) * vol, big ? rand(0.78, 0.92) : rand(1.15, 1.38), { pan, rev: 0.48 })) return;
+    this.roar(vol, pan);
+  }
+
+  wolfGrowl(vol = 1, pan = 0) {
+    if (!this.ok('wolf', 360)) return;
+    if (this.playSample('wolf_growl', 0.62 * vol, rand(0.92, 1.15), { pan, rev: 0.28 })) return;
+    this.groan(1.3, vol, pan);
+  }
+
+  magicCast(vol = 1, pan = 0) {
+    if (!this.ok('magic', 85)) return;
+    const key: SampleKey = Math.random() < 0.5 ? 'magic_cast' : 'magic_bolt';
+    if (this.playSample(key, 0.58 * vol, rand(0.92, 1.12), { pan, rev: 0.34 })) return;
+    this.tone('sine', 520, 1280, 0.22, 0.24 * vol, { pan, rev: 0.4 });
+  }
+
+  fireballCast(vol = 1, pan = 0) {
+    if (!this.ok('fireball', 110)) return;
+    if (this.playSample('fireball', 0.72 * vol, rand(0.9, 1.1), { pan, rev: 0.38 })) return;
+    this.noise(0.28, 0.35 * vol, { pan, filter: { type: 'lowpass', f0: 900, f1: 180 } });
+  }
+
+  witchCackle(vol = 1, pan = 0) {
+    if (!this.ok('witch', 2400)) return;
+    if (this.playSample('witch_cackle', 0.65 * vol, rand(0.94, 1.08), { pan, rev: 0.4 })) return;
+    this.groan(1.5, vol * 0.7, pan);
+  }
+
+  demonRoar(vol = 1, pan = 0, big = false) {
+    if (!this.ok('demon', big ? 900 : 520)) return;
+    const key: SampleKey = big ? 'demon_king_laugh' : Math.random() < 0.6 ? 'demon_roar' : 'skeleton_roar';
+    if (this.playSample(key, (big ? 0.92 : 0.68) * vol, big ? rand(0.84, 0.96) : rand(0.88, 1.08), { pan, rev: 0.52 })) return;
+    this.roar(vol, pan);
+  }
+
+  revolverShot(vol = 1, pan = 0) {
+    if (!this.ok('revshot', 65)) return;
+    if (this.playSample('pistol', 0.9 * vol, rand(0.76, 0.86), { pan, rev: 0.38 })) {
+      this.tone('triangle', 140, 48, 0.16, 0.5 * vol, { pan });
+      return;
+    }
+    this.noise(0.2, 0.55 * vol, { pan, filter: { type: 'lowpass', f0: 1900, f1: 260 } });
+  }
+
+  shieldClang(vol = 1, pan = 0) {
+    if (!this.ok('clang', 70)) return;
+    const key: SampleKey = Math.random() < 0.5 ? 'shield_clang1' : 'shield_clang2';
+    if (this.playSample(key, 0.7 * vol, rand(0.92, 1.14), { pan, rev: 0.25 })) return;
+    this.tone('triangle', 1420, 620, 0.18, 0.35 * vol, { pan, rev: 0.3 });
+  }
+
+  bowShot(heavy = false, vol = 1, pan = 0) {
+    if (!this.ok('bow', 75)) return;
+    const p = rand(0.92, 1.1);
+    if (heavy) {
+      // Mechanical crossbow snap + heavy string twang
+      this.burst(this.snapBuf, 0.55 * vol, 1.5 * p, { pan, filter: { type: 'bandpass', f0: 1900, q: 1.2 } });
+      this.tone('triangle', 260 * p, 95, 0.16, 0.48 * vol, { pan, rev: 0.16 });
+    } else {
+      // Crisp longbow string release + feathered arrow whoosh
+      this.tone('triangle', 320 * p, 120, 0.12, 0.34 * vol, { pan, rev: 0.14 });
+      this.noise(0.11, 0.22 * vol, { pan, filter: { type: 'bandpass', f0: 3200, f1: 900, q: 1.6 } });
+    }
+  }
+
   death(pan = 0, big = false) {
-    if (!this.ok('death', 80)) return;
+    if (!this.ok('death', 90)) return;
+    if (this.playSample('zombie_death', (big ? 0.85 : 0.62), big ? 0.76 : rand(0.92, 1.1), { pan, rev: 0.32 })) {
+      this.tone('sine', 70, 30, 0.3, 0.55, { pan, delay: 0.18 });
+      return;
+    }
     this.tone('sawtooth', 150, 45, big ? 0.9 : 0.6, 0.3, { pan, rev: 0.4, filter: { type: 'lowpass', f0: 700, f1: 120 } });
     this.noise(0.25, 0.4, { pan, delay: 0.25, filter: { type: 'lowpass', f0: 400, f1: 80 } });
     this.tone('sine', 70, 30, 0.3, 0.8, { pan, delay: 0.25 });

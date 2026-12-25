@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Game } from './game/engine';
-import type { Settings, Stats, Status } from './game/types';
+import { preloadWorldTextures } from './game/world';
+import type { BombKind, BuySnapshot, PlanetId, Settings, Stats, Status, WeaponId } from './game/types';
+import { BuyMenu } from './components/BuyMenu';
+import { NewEarthView } from './components/NewEarthView';
+import knightPortraitUrl from './assets/sprites/knight_portrait.png';
 
 const DEFAULTS: Settings = { blood: 1, liquid: true, shake: 1, volume: 0.7, darkness: 0.6 };
 
@@ -105,12 +109,19 @@ function Drips({ n = 9 }: { n?: number }) {
 export default function App() {
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const gooRef = useRef<HTMLCanvasElement>(null);
+  const glRef = useRef<HTMLCanvasElement>(null);
   const hudRef = useRef<HTMLCanvasElement>(null);
   const gameRef = useRef<Game | null>(null);
   const [status, setStatus] = useState<Status>('menu');
   const [stats, setStats] = useState<Stats | null>(null);
   const [settings, setSettings] = useState<Settings>(loadSettings);
+  const [planet, setPlanet] = useState<PlanetId>('earth');
+  const [earthActive, setEarthActive] = useState(false);
+  const [earthRunId, setEarthRunId] = useState(0);
   const [loading, setLoading] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [buyOpen, setBuyOpen] = useState(false);
+  const [buySnap, setBuySnap] = useState<BuySnapshot | null>(null);
   const settingsRef = useRef(settings);
   settingsRef.current = settings;
 
@@ -118,7 +129,7 @@ export default function App() {
     const g = new Game(canvasRef.current!, gooRef.current!, hudRef.current!, (s) => {
       setStatus(s.status);
       setStats(s);
-    });
+    }, glRef.current ?? undefined);
     gameRef.current = g;
     if (new URLSearchParams(window.location.search).has('debug')) (window as unknown as { __game: Game }).__game = g;
     return () => {
@@ -136,23 +147,138 @@ export default function App() {
     gameRef.current?.applySettings(settings);
   }, [settings]);
 
+  useEffect(() => {
+    const onFs = () => setIsFullscreen(Boolean(document.fullscreenElement));
+    document.addEventListener('fullscreenchange', onFs);
+    onFs();
+    return () => document.removeEventListener('fullscreenchange', onFs);
+  }, []);
+
+  const enterFullscreen = useCallback(() => {
+    try {
+      if (!document.fullscreenElement && document.documentElement.requestFullscreen) {
+        const res = document.documentElement.requestFullscreen();
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      }
+    } catch {
+      /* fullscreen blocked by browser/context */
+    }
+  }, []);
+
+  const toggleFullscreen = useCallback(() => {
+    try {
+      if (document.fullscreenElement) {
+        const res = document.exitFullscreen?.();
+        if (res && typeof res.catch === 'function') res.catch(() => {});
+      } else {
+        enterFullscreen();
+      }
+    } catch {
+      /* ignore */
+    }
+  }, [enterFullscreen]);
+
+  const refreshBuy = useCallback(() => {
+    const g = gameRef.current;
+    if (g) setBuySnap(g.buySnapshot());
+  }, []);
+
+  const toggleBuy = useCallback((force?: boolean) => {
+    const g = gameRef.current;
+    if (!g) return;
+    setBuyOpen((prev) => {
+      const next = force !== undefined ? force : !prev;
+      g.setBuyOpen(next);
+      if (next) setBuySnap(g.buySnapshot());
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (earthActive) return;
+      if (e.code === 'KeyB' && !e.repeat && status === 'playing') {
+        e.preventDefault();
+        toggleBuy();
+      } else if (e.code === 'Escape' && buyOpen) {
+        toggleBuy(false);
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [status, buyOpen, toggleBuy, earthActive]);
+
+  const onBuyWeapon = useCallback((id: WeaponId) => {
+    gameRef.current?.buyWeapon(id);
+    refreshBuy();
+  }, [refreshBuy]);
+
+  const onBuyBomb = useCallback((kind: BombKind) => {
+    gameRef.current?.buyBomb(kind);
+    refreshBuy();
+  }, [refreshBuy]);
+
+  const onBuyGear = useCallback((kind: 'ammo' | 'med' | 'allies') => {
+    gameRef.current?.buyGear(kind);
+    refreshBuy();
+  }, [refreshBuy]);
+
   const begin = useCallback(() => {
     const g = gameRef.current;
     if (!g) return;
+    // Request fullscreen synchronously inside the Play button click gesture!
+    enterFullscreen();
     g.sfx.init();
+    setBuyOpen(false);
+    g.setBuyOpen(false);
+    if (planet === 'earth') {
+      g.pause();
+      setEarthRunId((n) => n + 1);
+      setEarthActive(true);
+      setStats(null);
+      setStatus('playing');
+      return;
+    }
+    setEarthActive(false);
     setLoading(true);
-    setTimeout(() => {
-      g.start(settingsRef.current);
-      setLoading(false);
-    }, 80);
-  }, []);
+    void preloadWorldTextures().finally(() => {
+      setTimeout(() => {
+        g.start(settingsRef.current, planet);
+        setLoading(false);
+      }, 60);
+    });
+  }, [enterFullscreen, planet]);
+
+  const switchPlanetLive = useCallback(() => {
+    const next: PlanetId = planet === 'earth' ? 'battleworld' : 'earth';
+    setPlanet(next);
+    const g = gameRef.current;
+    if (next === 'earth') {
+      g?.pause();
+      setBuyOpen(false);
+      setEarthRunId((n) => n + 1);
+      setEarthActive(true);
+      setStatus('playing');
+      return;
+    }
+    setEarthActive(false);
+    if (g) {
+      setLoading(true);
+      void preloadWorldTextures().finally(() => {
+        setTimeout(() => {
+          g.start(settingsRef.current, 'battleworld');
+          setLoading(false);
+        }, 60);
+      });
+    }
+  }, [planet]);
 
   const resume = useCallback(() => gameRef.current?.resume(), []);
 
   const playing = status === 'playing';
 
   return (
-    <div className={`relative h-screen w-screen select-none overflow-hidden bg-black text-white ${playing ? 'cursor-none' : ''}`} onContextMenu={(e) => e.preventDefault()}>
+    <div className={`relative h-screen w-screen select-none overflow-hidden bg-black text-white ${playing && !buyOpen ? 'cursor-none' : ''}`} onContextMenu={(e) => e.preventDefault()}>
       <svg width="0" height="0" className="pointer-events-none absolute" aria-hidden="true">
         <defs>
           <filter id="goo" x="0" y="0" width="100%" height="100%" colorInterpolationFilters="sRGB">
@@ -168,9 +294,44 @@ export default function App() {
         </defs>
       </svg>
 
-      <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" />
-      <canvas ref={gooRef} className="pointer-events-none absolute inset-0 h-full w-full" style={{ filter: settings.liquid ? 'url(#goo)' : 'none' }} />
-      <canvas ref={hudRef} className="pointer-events-none absolute inset-0 h-full w-full" />
+      <canvas ref={canvasRef} className="absolute inset-0 h-full w-full" style={{ display: earthActive ? 'none' : 'block' }} />
+      <canvas ref={gooRef} className="pointer-events-none absolute inset-0 h-full w-full" style={{ display: earthActive ? 'none' : 'block', filter: settings.liquid && !earthActive ? 'url(#goo)' : 'none' }} />
+      <canvas ref={glRef} className="absolute inset-0 h-full w-full" style={{ display: 'none' }} />
+      <canvas ref={hudRef} className="pointer-events-none absolute inset-0 h-full w-full" style={{ display: earthActive ? 'none' : 'block' }} />
+
+      {/* ---------- TERRA NOVA · NEW EARTH (FULL WARS 3D ENGINE + CRIMSON DUSK) ---------- */}
+      {earthActive && status === 'playing' && (
+        <div className="absolute inset-0 z-20">
+          <NewEarthView
+            key={earthRunId}
+            settings={settings}
+            onSwitchPlanet={switchPlanetLive}
+            onExitToMenu={() => {
+              setEarthActive(false);
+              setStatus('menu');
+            }}
+            onEndStats={(st) => {
+              try {
+                if (document.pointerLockElement) document.exitPointerLock();
+              } catch { /* ignore */ }
+              setEarthActive(false);
+              setStats(st);
+              setStatus(st.status);
+            }}
+          />
+        </div>
+      )}
+
+      {/* ---------- VALORANT / CS2 BUY MENU (B) ---------- */}
+      {playing && !earthActive && buyOpen && buySnap && (
+        <BuyMenu
+          snap={buySnap}
+          onBuyWeapon={onBuyWeapon}
+          onBuyBomb={onBuyBomb}
+          onBuyGear={onBuyGear}
+          onClose={() => toggleBuy(false)}
+        />
+      )}
 
       {/* ---------- MENU ---------- */}
       {status === 'menu' && !loading && (
@@ -186,18 +347,55 @@ export default function App() {
                 <span className="block bg-gradient-to-b from-red-500 to-red-900 bg-clip-text text-transparent drop-shadow-[0_0_30px_rgba(220,20,30,0.45)]">DUSK</span>
               </h1>
               <p className="mt-5 max-w-md text-base leading-relaxed text-zinc-300">
-                Fight your way across a dead town. Every wound bleeds for real: spraying, pooling, running along the ground and drying dark. Roll through the strikes, cut them down, and reach the extraction point.
+                Play <b className="text-sky-300">Crimson Dusk</b> across two planets: <b className="text-emerald-300">Terra Nova (New Earth)</b> with real-world continents, oceans, landmarks &amp; <b className="text-amber-300">100+ Wars 3D warriors</b> — or <b className="text-red-300">Battleworld</b>! Full liquid blood, gore, dismemberment, weapons, bombs, day/night outbreak &amp; extraction on BOTH planets!
               </p>
+              <div className="mt-5 max-w-md">
+                <div className="mb-2 text-[11px] font-semibold uppercase tracking-[0.22em] text-zinc-400">Select Planet</div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <button
+                    onClick={() => setPlanet('earth')}
+                    className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
+                      planet === 'earth'
+                        ? 'border-sky-400 bg-sky-900/45 shadow-[0_0_24px_rgba(56,189,248,0.35)]'
+                        : 'border-white/15 bg-black/40 hover:bg-white/10'
+                    }`}
+                  >
+                    <div className="text-xs font-bold tracking-wider text-sky-300">🌍 TERRA NOVA</div>
+                    <div className="mt-0.5 text-[10px] text-zinc-300">New Earth · Real Map · Wars 3D</div>
+                  </button>
+                  <button
+                    onClick={() => setPlanet('battleworld')}
+                    className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
+                      planet === 'battleworld'
+                        ? 'border-amber-400 bg-amber-900/45 shadow-[0_0_24px_rgba(251,191,36,0.32)]'
+                        : 'border-white/15 bg-black/40 hover:bg-white/10'
+                    }`}
+                  >
+                    <div className="text-xs font-bold tracking-wider text-amber-300">⚔ BATTLEWORLD</div>
+                    <div className="mt-0.5 text-[10px] text-zinc-300">Original Warfront + Wars 3D</div>
+                  </button>
+                </div>
+              </div>
               <div className="mt-6 grid max-w-md grid-cols-2 gap-x-6 gap-y-2.5 text-sm text-zinc-300">
                 <div className="flex items-center gap-2"><Key>W A S D</Key> Walk the map</div>
                 <div className="flex items-center gap-2"><Key>SHIFT</Key> Sprint</div>
                 <div className="flex items-center gap-2"><Key>LMB</Key> Slash / shoot</div>
                 <div className="flex items-center gap-2"><Key>RMB</Key> <b className="text-red-300">Dodge roll</b></div>
                 <div className="flex items-center gap-2"><Key>E</Key> <b className="text-cyan-300">Shadow Dash</b></div>
-                <div className="flex items-center gap-2"><Key>1</Key>–<Key>5</Key> / <Key>Q</Key> Katana &amp; 4 Guns</div>
+                <div className="flex items-center gap-2"><Key>1</Key>–<Key>0</Key> / <Key>Q</Key> Katana, Guns &amp; Fire Staff</div>
+                <div className="flex items-center gap-2"><Key>B</Key> <b className="text-emerald-300">Buy Menu (Guns &amp; Bombs)</b></div>
+                <div className="flex items-center gap-2"><Key>Z X C T</Key> <b className="text-orange-300">HE · Flash · Smoke · C4</b></div>
+                <div className="flex items-center gap-2"><Key>V</Key> <b className="text-orange-300">Swap Bombs (LMB throw)</b></div>
                 <div className="flex items-center gap-2"><Key>R</Key> Reload</div>
                 <div className="flex items-center gap-2"><Key>F</Key> Flashlight</div>
-                <div className="flex items-center gap-2"><Key>ALT</Key> <b className="text-amber-300">FPS / Top-Down</b></div>
+                <div className="flex items-center gap-2"><Key>ALT</Key> <b className="text-amber-300">2D / 3D / FPS View</b></div>
+                <div className="flex items-center gap-2"><Key>G</Key> <b className="text-sky-300">3D Cam (TPS / Iso)</b></div>
+                <div className="flex items-center gap-2"><Key>CAPS</Key> <b className="text-teal-300">Proximity Radar</b></div>
+                <div className="flex items-center gap-2"><Key>TAB</Key> <b className="text-emerald-300">Smartphone Intel</b></div>
+                <div className="flex items-center gap-2"><Key>M</Key> <b className="text-sky-300">3D Globe Atlas</b></div>
+                <div className="flex items-center gap-2"><Key>P</Key> <b className="text-emerald-300">Switch Planet</b></div>
+                <div className="flex items-center gap-2"><Key>H</Key> <b className="text-amber-300">Swap 17 Heroes</b></div>
+                <div className="flex items-center gap-2"><Key>J</Key> <b className="text-orange-300">Wars 3D Toggle</b></div>
                 <div className="flex items-center gap-2"><Key>ESC</Key> Pause</div>
               </div>
               <p className="mt-4 max-w-md text-xs leading-relaxed text-zinc-500">
@@ -212,6 +410,18 @@ export default function App() {
               </button>
             </div>
             <div className="w-full lg:w-[360px]">
+              <div className="mb-5 flex items-center gap-4 rounded-xl border border-zinc-700/60 bg-zinc-950/65 p-3 backdrop-blur">
+                <img
+                  src={knightPortraitUrl}
+                  alt="Armored Knight"
+                  className="h-24 w-24 shrink-0 rounded-lg border border-zinc-600/50 bg-gradient-to-b from-zinc-800/80 to-zinc-950 object-contain p-1 shadow-[0_0_24px_rgba(148,163,184,0.2)]"
+                />
+                <div>
+                  <div className="text-[10px] font-semibold uppercase tracking-[0.25em] text-amber-300">Main Hero</div>
+                  <div className="font-display text-2xl font-bold tracking-wider text-zinc-100">ARMORED KNIGHT</div>
+                  <div className="mt-0.5 text-xs text-zinc-400">Baked from armored-knight.glb · Steel Plate &amp; Bloodied Greatsword</div>
+                </div>
+              </div>
               <div className="mb-3 text-xs uppercase tracking-[0.25em] text-zinc-500">Settings</div>
               <SettingsPanel s={settings} set={setSettings} />
             </div>
@@ -239,6 +449,18 @@ export default function App() {
               <button onClick={resume} className="rounded-lg bg-red-700 px-4 py-3 font-semibold uppercase tracking-widest transition hover:bg-red-600">Resume</button>
               <button onClick={begin} className="rounded-lg border border-white/15 bg-white/5 px-4 py-3 font-semibold uppercase tracking-widest transition hover:bg-white/10">Restart</button>
             </div>
+            <button
+              onClick={switchPlanetLive}
+              className="w-full rounded-lg border border-sky-400/40 bg-sky-900/30 px-4 py-2.5 text-xs font-semibold uppercase tracking-[0.2em] text-sky-200 transition hover:bg-sky-800/45"
+            >
+              Switch Planet → {planet === 'earth' ? 'Battleworld' : 'Terra Nova (New Earth)'}
+            </button>
+            <button
+              onClick={toggleFullscreen}
+              className="w-full rounded-lg border border-white/15 bg-white/5 px-4 py-2.5 text-xs font-semibold uppercase tracking-[0.2em] text-zinc-200 transition hover:bg-white/10"
+            >
+              {isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+            </button>
           </div>
         </div>
       )}
@@ -246,7 +468,7 @@ export default function App() {
       {/* ---------- DEAD / WON ---------- */}
       {(status === 'dead' || status === 'won') && stats && (
         <div
-          className={`absolute inset-0 z-10 flex items-center justify-center backdrop-blur-[2px] ${
+          className={`absolute inset-0 z-40 flex items-center justify-center backdrop-blur-[2px] ${
             status === 'dead' ? 'bg-[radial-gradient(ellipse_at_center,rgba(40,0,0,0.35),rgba(10,0,0,0.88))]' : 'bg-[radial-gradient(ellipse_at_center,rgba(0,30,10,0.35),rgba(0,10,4,0.88))]'
           }`}
         >
@@ -255,7 +477,13 @@ export default function App() {
             <h2 className={`font-display text-5xl font-bold tracking-[0.12em] sm:text-7xl ${status === 'dead' ? 'text-red-600 drop-shadow-[0_0_30px_rgba(220,20,30,0.6)]' : 'text-emerald-400 drop-shadow-[0_0_30px_rgba(60,230,130,0.5)]'}`}>
               {status === 'dead' ? 'YOU BLED OUT' : 'EXTRACTED'}
             </h2>
-            <p className="mt-2 text-zinc-400">{status === 'dead' ? 'The town claims another one.' : 'The helicopter lifts off. You made it out alive.'}</p>
+            <p className="mt-2 text-zinc-400">
+              {status === 'dead'
+                ? planet === 'earth'
+                  ? 'The kingdoms claim another knight.'
+                  : 'The town claims another one.'
+                : 'Victory! You conquered the realm.'}
+            </p>
             <div className="mt-8 grid grid-cols-2 gap-3 sm:grid-cols-4">
               {[
                 ['Kills', `${stats.kills}`],
@@ -269,7 +497,14 @@ export default function App() {
                 </div>
               ))}
             </div>
-            <button onClick={begin} className="mt-8 rounded-lg bg-gradient-to-b from-red-600 to-red-800 px-8 py-3 text-lg font-semibold uppercase tracking-[0.2em] shadow-[0_0_30px_rgba(200,20,30,0.4)] transition hover:from-red-500 hover:to-red-700">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                begin();
+              }}
+              className="relative z-50 mt-8 cursor-pointer rounded-lg bg-gradient-to-b from-red-600 to-red-800 px-8 py-3 text-lg font-semibold uppercase tracking-[0.2em] shadow-[0_0_30px_rgba(200,20,30,0.4)] transition hover:from-red-500 hover:to-red-700"
+            >
               {status === 'dead' ? 'Try again' : 'Play again'}
             </button>
           </div>

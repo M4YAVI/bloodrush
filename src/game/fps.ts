@@ -1,6 +1,6 @@
 import type { Game } from './engine';
 import { WG, WCOLS, WROWS } from './blood';
-import type { Enemy, Pickup, SeveredPart } from './types';
+import { BOMB_SPECS, type BombKind, type Enemy, type Pickup, type SeveredPart } from './types';
 import { CELL, COLS, MAP_H, MAP_W, T, type Obstacle } from './world';
 import { angDiff, clamp, hash2, lerp, mkCanvas, mulberry32, TAU } from './util';
 
@@ -95,6 +95,10 @@ function heightFor(o: Obstacle): number {
       return 24;
     case 'barrel':
       return 32;
+    case 'pump':
+      return 52;
+    case 'siren':
+      return 140;
     case 'fire':
       return 30;
     case 'rock':
@@ -103,6 +107,18 @@ function heightFor(o: Obstacle): number {
       return 112;
     case 'lamp':
       return 128;
+    case 'flag':
+      return 150;
+    case 'tank':
+      return 56;
+    case 'tent':
+      return 62;
+    case 'truck':
+      return 52;
+    case 'watchtower':
+      return 160;
+    case 'radar':
+      return 112;
     default:
       return o.height * 2;
   }
@@ -510,11 +526,11 @@ export class FpsRenderer {
       ctx.translate(-W / 2, -H / 2);
     }
 
-    const dark = clamp(0.18 + 0.62 * g.settings.darkness, 0.12, 0.82);
+    const dark = clamp(0.18 + 0.62 * g.settings.darkness, 0.25, 0.84) * g.dayInfo.darkMul;
     const lights = this.collectLights(g, p.x, p.y);
 
-    // 1. Sky + Moon + Stars + Distant Skyline
-    this.drawSky(ctx, W, H, horizon, ang, g.time, dark);
+    // 1. Sky + Sun/Moon + Stars + Distant Skyline (dynamic day/night cycle)
+    this.drawSky(ctx, W, H, horizon, ang, g.time, g.dayInfo);
 
     // 2. Textured perspective floor with live blood wetness
     this.drawFloor(g, ctx, W, H, horizon, projDist, p.x, p.y, fx, fy, rx, ry, eyeZ, dark);
@@ -610,8 +626,8 @@ export class FpsRenderer {
         // Shading: fog, ambient dusk, corner shade, flashlight cone, dynamic warm lights
         const worldD = h.d / invLen;
         const fog = clamp(worldD / MAX_DIST, 0, 1);
-        const flashAmt = g.flashlight && !p.dead ? clamp(1 - centerCone * 1.35, 0, 1) * clamp(1 - d / 560, 0, 1) : 0;
-        let shadeAlpha = clamp(1 - s.shade * 0.92 + dark * 0.68 + fog * 0.78 - flashAmt * 0.62, 0.04, 0.94);
+        const flashAmt = g.flashlight && !p.dead ? clamp(1 - centerCone * 1.15, 0, 1) * clamp(1 - d / 760, 0, 1) : 0;
+        let shadeAlpha = clamp(1 - s.shade * 0.92 + dark * 0.68 + fog * 0.78 - flashAmt * 0.78, 0.02, 0.94);
 
         // Warm light reduction
         const hx = p.x + dirX * h.d;
@@ -764,10 +780,10 @@ export class FpsRenderer {
       const cx = dx * rx + dy * ry;
       if (Math.abs(cx) > cz * HALF_TAN + 80) continue;
       const sx = W * 0.5 + (cx / cz) * projDist;
-      const hWorld = e.type === 'brute' ? 76 : e.type === 'runner' ? 54 : 58;
+      const hWorld = e.type === 'brute' ? 76 : e.type === 'enforcer' ? 68 : e.type === 'runner' ? 54 : 58;
       const topY = horizon - ((hWorld - eyeZ) / cz) * projDist;
       const botY = horizon - ((0 - eyeZ) / cz) * projDist;
-      const wPx = ((e.type === 'brute' ? 48 : 30) * projDist) / cz;
+      const wPx = ((e.type === 'brute' ? 48 : e.type === 'enforcer' ? 38 : 30) * projDist) / cz;
       const clipBot = this.spriteClipBottom(sx, wPx, cz, botY, colW, nCols);
       if (clipBot === null || clipBot <= topY + 2) continue;
       const flashBoost = g.flashlight && !p.dead ? clamp(1 - Math.abs(cx) / (cz * HALF_TAN * 0.85), 0, 1) * clamp(1 - cz / 580, 0, 1) : 0;
@@ -792,7 +808,19 @@ export class FpsRenderer {
 
     ctx.restore();
 
-    // 6. First-person atmospheric lighting wash & muzzle flash overlay
+    // 6. First-person volumetric flashlight beam wash & muzzle flash overlay
+    if (g.flashlight && !p.dead) {
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      const fg = ctx.createRadialGradient(W * 0.52, H * 0.58, H * 0.04, W * 0.5, H * 0.54, Math.max(W, H) * 0.44);
+      const a0 = clamp(0.08 + dark * 0.22, 0.08, 0.24);
+      fg.addColorStop(0, `rgba(255,248,210,${a0.toFixed(3)})`);
+      fg.addColorStop(0.45, `rgba(215,235,255,${(a0 * 0.36).toFixed(3)})`);
+      fg.addColorStop(1, 'rgba(0,0,0,0)');
+      ctx.fillStyle = fg;
+      ctx.fillRect(0, 0, W, H);
+      ctx.restore();
+    }
     if (g.muzzle > 0) {
       ctx.save();
       ctx.globalCompositeOperation = 'lighter';
@@ -805,49 +833,78 @@ export class FpsRenderer {
     if (!p.dead) this.drawViewmodel(g, ctx, W, H);
   }
 
-  private drawSky(ctx: CanvasRenderingContext2D, W: number, H: number, horizon: number, ang: number, time: number, dark: number) {
+  private drawSky(
+    ctx: CanvasRenderingContext2D,
+    W: number,
+    H: number,
+    horizon: number,
+    ang: number,
+    time: number,
+    di: Game['dayInfo'],
+  ) {
     const gr = ctx.createLinearGradient(0, 0, 0, Math.max(10, horizon));
-    gr.addColorStop(0, '#05040a');
-    gr.addColorStop(0.55, '#190b19');
-    gr.addColorStop(0.88, dark > 0.55 ? '#3a1019' : '#551822');
-    gr.addColorStop(1, dark > 0.55 ? '#59161e' : '#7a222a');
+    if (di.phase === 'day') {
+      gr.addColorStop(0, '#2a6cb5');
+      gr.addColorStop(0.58, '#66a8e0');
+      gr.addColorStop(1, '#cfe7fa');
+    } else if (di.phase === 'morning') {
+      gr.addColorStop(0, '#3e7ec4');
+      gr.addColorStop(0.46, '#8fb8df');
+      gr.addColorStop(0.78, '#ffd49b');
+      gr.addColorStop(1, '#fff0c4');
+    } else if (di.phase === 'dusk') {
+      gr.addColorStop(0, '#16112d');
+      gr.addColorStop(0.52, '#6d2a4a');
+      gr.addColorStop(0.84, '#cc5b2e');
+      gr.addColorStop(1, '#f09446');
+    } else {
+      gr.addColorStop(0, '#05040a');
+      gr.addColorStop(0.55, '#190b19');
+      gr.addColorStop(0.88, '#3a1019');
+      gr.addColorStop(1, '#59161e');
+    }
     ctx.fillStyle = gr;
     ctx.fillRect(0, 0, W, Math.max(0, horizon + 2));
 
-    // Stars
-    for (let i = 0; i < this.stars.length; i++) {
-      const st = this.stars[i];
-      const da = angDiff(st.a, ang);
-      if (Math.abs(da) > HALF_FOV + 0.1) continue;
-      const sx = W * 0.5 + (da / HALF_FOV) * (W * 0.5);
-      const sy = horizon - st.elev * H * 1.15;
-      if (sy < 0 || sy > horizon) continue;
-      const tw = 0.45 + 0.55 * Math.sin(time * 2.2 + st.tw);
-      ctx.fillStyle = `rgba(255,235,230,${tw * 0.65})`;
-      ctx.fillRect(sx, sy, st.s, st.s);
+    // Stars (fade out in bright daylight)
+    const starA = clamp(di.darkMul * 1.15 - 0.15, 0, 1);
+    if (starA > 0.02) {
+      for (let i = 0; i < this.stars.length; i++) {
+        const st = this.stars[i];
+        const da = angDiff(st.a, ang);
+        if (Math.abs(da) > HALF_FOV + 0.1) continue;
+        const sx = W * 0.5 + (da / HALF_FOV) * (W * 0.5);
+        const sy = horizon - st.elev * H * 1.15;
+        if (sy < 0 || sy > horizon) continue;
+        const tw = 0.45 + 0.55 * Math.sin(time * 2.2 + st.tw);
+        ctx.fillStyle = `rgba(255,235,230,${(tw * 0.65 * starA).toFixed(3)})`;
+        ctx.fillRect(sx, sy, st.s, st.s);
+      }
     }
 
-    // Blood-tinted moon
-    const moonDa = angDiff(-1.15, ang);
-    if (Math.abs(moonDa) < HALF_FOV + 0.35) {
-      const mx = W * 0.5 + (moonDa / HALF_FOV) * (W * 0.5);
-      const my = horizon - H * 0.3;
-      const mr = Math.max(18, H * 0.048);
-      const glow = ctx.createRadialGradient(mx, my, mr * 0.6, mx, my, mr * 3.8);
-      glow.addColorStop(0, 'rgba(255,140,120,0.28)');
-      glow.addColorStop(1, 'rgba(180,40,40,0)');
+    // Sun during morning/day/dusk, blood-tinted moon at night
+    const isNight = di.phase === 'night';
+    const orbDa = angDiff(isNight ? -1.15 : 0.85, ang);
+    if (Math.abs(orbDa) < HALF_FOV + 0.35) {
+      const mx = W * 0.5 + (orbDa / HALF_FOV) * (W * 0.5);
+      const dayArc = isNight ? 0.3 : Math.sin(clamp((di.hour - 5) / 15, 0, 1) * Math.PI) * 0.32 + 0.08;
+      const my = horizon - H * dayArc;
+      const mr = Math.max(18, H * (isNight ? 0.048 : 0.056));
+      const glow = ctx.createRadialGradient(mx, my, mr * 0.5, mx, my, mr * 4.2);
+      glow.addColorStop(0, isNight ? 'rgba(255,140,120,0.28)' : 'rgba(255,236,165,0.48)');
+      glow.addColorStop(1, isNight ? 'rgba(180,40,40,0)' : 'rgba(255,190,80,0)');
       ctx.fillStyle = glow;
       ctx.beginPath();
-      ctx.arc(mx, my, mr * 3.8, 0, TAU);
+      ctx.arc(mx, my, mr * 4.2, 0, TAU);
       ctx.fill();
-      ctx.fillStyle = '#f2c8be';
+      ctx.fillStyle = isNight ? '#f2c8be' : '#fff5c2';
       ctx.beginPath();
       ctx.arc(mx, my, mr, 0, TAU);
       ctx.fill();
     }
 
     // Distant silhouette skyline
-    ctx.fillStyle = '#0c070f';
+    ctx.fillStyle = di.phase === 'day' ? '#2c4158' : di.phase === 'morning' ? '#566478' : di.phase === 'dusk' ? '#211220' : '#0c070f';
     for (let i = 0; i < this.skyline.length; i++) {
       const b = this.skyline[i];
       const da = angDiff(b.a, ang);
@@ -1049,6 +1106,22 @@ export class FpsRenderer {
         ctx.fill();
         ctx.restore();
       }
+    } else if (o.kind === 'siren') {
+      const pw = Math.max(3, (5 * projDist) / d);
+      const lh = (140 * projDist) / d;
+      const topY = botY - lh;
+      ctx.fillStyle = '#2d323a';
+      ctx.fillRect(sx - pw * 0.5, topY, pw, lh);
+      const active = (o.alarmT ?? 0) > 0;
+      const flashRed = active ? Math.floor(time * 12) % 2 === 0 : Math.floor(time * 1.4 + o.seed) % 2 === 0;
+      const lr = Math.max(5, (16 * projDist) / d);
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = flashRed ? 'rgba(255,40,30,0.65)' : 'rgba(60,150,255,0.65)';
+      ctx.beginPath();
+      ctx.arc(sx, topY, active ? lr * 2.6 : lr * 1.4, 0, TAU);
+      ctx.fill();
+      ctx.restore();
     } else if (o.kind === 'lamp') {
       const pw = Math.max(2, (3.2 * projDist) / d);
       const lh = (128 * projDist) / d;
@@ -1459,6 +1532,27 @@ export class FpsRenderer {
       }
     }
 
+    if (look.vest) {
+      // tactical ballistic vest / plate carrier
+      ctx.fillStyle = look.vest;
+      ctx.beginPath();
+      ctx.roundRect(sx - shW * 0.86 + lean, torsoTop + torsoH * 0.14, shW * 1.72, torsoH * 0.72, Math.max(2, wPx * 0.08));
+      ctx.fill();
+      ctx.fillStyle = 'rgba(255,255,255,0.12)';
+      ctx.fillRect(sx - shW * 0.65 + lean, torsoTop + torsoH * 0.22, shW * 1.3, torsoH * 0.08);
+      ctx.fillStyle = 'rgba(0,0,0,0.35)';
+      ctx.fillRect(sx - shW * 0.58 + lean, torsoTop + torsoH * 0.52, shW * 0.44, torsoH * 0.24);
+      ctx.fillRect(sx + shW * 0.14 + lean, torsoTop + torsoH * 0.52, shW * 0.44, torsoH * 0.24);
+      if (look.helmet) {
+        // riot armor shoulder pads
+        ctx.fillStyle = '#2c323b';
+        ctx.beginPath();
+        ctx.ellipse(sx - shW * 0.9 + lean, torsoTop + torsoH * 0.18, shW * 0.34, torsoH * 0.2, 0.2, 0, TAU);
+        ctx.ellipse(sx + shW * 0.9 + lean, torsoTop + torsoH * 0.18, shW * 0.34, torsoH * 0.2, -0.2, 0, TAU);
+        ctx.fill();
+      }
+    }
+
     // --- ORGANIC ARTICULATED ARMS (shoulder -> bent elbow -> clawed bloody hands) ---
     const armTopW = Math.max(2, wPx * (e.type === 'brute' ? 0.21 : 0.145));
     const armBotW = armTopW * 0.72;
@@ -1489,10 +1583,54 @@ export class FpsRenderer {
       const haX = elX - wPx * (0.06 + strike * 0.12) - sway;
       const haY = elY + h * 0.14 - armRaise * 0.65;
       drawTaperedLimb(shX, shY, elX, elY, haX, haY, armTopW, armBotW, armCol);
-      ctx.fillStyle = e.state === 'windup' || e.state === 'strike' ? '#8c0c12' : look.skinDark;
+      const isHuman = e.faction !== 'zombie';
+      ctx.fillStyle = !isHuman && (e.state === 'windup' || e.state === 'strike') ? '#8c0c12' : look.skinDark;
       ctx.beginPath();
       ctx.ellipse(haX, haY, Math.max(2, armBotW * 0.65), Math.max(2, armBotW * 0.8), -0.2, 0, TAU);
       ctx.fill();
+      // Held weapon for armed human enemies (machete / pistol / rifle / shotgun)!
+      if (isHuman && e.weapon !== 'none') {
+        if (e.weapon === 'machete') {
+          ctx.strokeStyle = '#c8d0d8';
+          ctx.lineWidth = Math.max(2, wPx * 0.08);
+          ctx.beginPath();
+          ctx.moveTo(haX, haY);
+          ctx.lineTo(haX + wPx * 0.18, haY - h * 0.24);
+          ctx.stroke();
+          ctx.strokeStyle = '#8c0c12';
+          ctx.lineWidth = Math.max(1.5, wPx * 0.05);
+          ctx.beginPath();
+          ctx.moveTo(haX + wPx * 0.1, haY - h * 0.12);
+          ctx.lineTo(haX + wPx * 0.18, haY - h * 0.24);
+          ctx.stroke();
+        } else {
+          const gx = haX - wPx * 0.14;
+          const gy = haY - h * 0.02;
+          ctx.fillStyle = '#20242a';
+          ctx.fillRect(gx - wPx * 0.14, gy - h * 0.04, wPx * 0.34, Math.max(3, h * 0.08));
+          if (e.weapon === 'shotgun' || e.weapon === 'rifle') {
+            ctx.fillStyle = '#623d22';
+            ctx.fillRect(gx - wPx * 0.12, gy + h * 0.02, wPx * 0.26, Math.max(2, h * 0.035));
+          }
+          // Glowing red aim dot when lining up shot
+          if (windup > 0.1) {
+            ctx.fillStyle = `rgba(255,40,30,${0.45 + windup * 0.55})`;
+            ctx.beginPath();
+            ctx.arc(gx - wPx * 0.02, gy, Math.max(2, wPx * 0.09 * (0.6 + windup * 0.8)), 0, TAU);
+            ctx.fill();
+          }
+          // Bright muzzle flash when firing!
+          if (e.muzzleT > 0) {
+            ctx.save();
+            ctx.globalCompositeOperation = 'lighter';
+            ctx.fillStyle = 'rgba(255,215,110,0.92)';
+            ctx.beginPath();
+            ctx.arc(gx - wPx * 0.02, gy, Math.max(4, wPx * 0.32), 0, TAU);
+            ctx.fill();
+            ctx.restore();
+          }
+        }
+      }
     } else {
       drawStump(sx + shW * 0.92 + lean, torsoTop + torsoH * 0.15, Math.max(2.5, armTopW * 0.65));
     }
@@ -1519,8 +1657,19 @@ export class FpsRenderer {
       ctx.ellipse(hx, headY, headRx, headRy, 0, 0, TAU);
       ctx.fill();
 
-      // Hair or tattered hat
-      if (look.hat) {
+      // Helmet, hat, or hair
+      if (look.helmet) {
+        ctx.fillStyle = '#1e232b';
+        ctx.beginPath();
+        ctx.ellipse(hx, headY - headRy * 0.28, headRx * 1.18, headRy * 0.82, 0, Math.PI * 0.92, TAU + 0.2);
+        ctx.fill();
+        if (look.visor) {
+          ctx.fillStyle = 'rgba(130,205,245,0.52)';
+          ctx.fillRect(hx - headRx * 0.86, headY - headRy * 0.36, headRx * 1.72, headRy * 0.44);
+          ctx.fillStyle = 'rgba(255,255,255,0.35)';
+          ctx.fillRect(hx - headRx * 0.68, headY - headRy * 0.3, headRx * 0.32, headRy * 0.28);
+        }
+      } else if (look.hat) {
         ctx.fillStyle = look.hat;
         ctx.beginPath();
         ctx.ellipse(hx, headY - headRy * 0.45, headRx * 1.15, headRy * 0.52, 0, Math.PI, TAU);
@@ -1533,35 +1682,59 @@ export class FpsRenderer {
         ctx.fill();
       }
 
-      // Expressive terrifying zombie face
       if (facingMe && h > 16) {
         const eyeY = headY - headRy * 0.06;
-        // Deep sunken dark eye sockets
-        ctx.fillStyle = 'rgba(18,12,16,0.72)';
-        ctx.beginPath();
-        ctx.ellipse(hx - headRx * 0.36, eyeY, headRx * 0.24, headRy * 0.16, 0.12, 0, TAU);
-        ctx.ellipse(hx + headRx * 0.36, eyeY, headRx * 0.24, headRy * 0.16, -0.12, 0, TAU);
-        ctx.fill();
-        // Glowing infected irises
-        ctx.fillStyle = e.state === 'windup' || e.state === 'strike' ? '#ff3030' : e.aggro ? '#f26a4b' : '#dce6b8';
-        ctx.beginPath();
-        ctx.arc(hx - headRx * 0.36, eyeY, Math.max(1.1, headRx * 0.13), 0, TAU);
-        ctx.arc(hx + headRx * 0.36, eyeY, Math.max(1.1, headRx * 0.13), 0, TAU);
-        ctx.fill();
-        // Gaunt hollow nose & gaping bloody screaming mouth
-        ctx.fillStyle = 'rgba(20,10,12,0.55)';
-        ctx.beginPath();
-        ctx.arc(hx, headY + headRy * 0.14, Math.max(1, headRx * 0.1), 0, TAU);
-        ctx.fill();
-        const open = e.state === 'windup' || e.state === 'strike' ? 0.34 : 0.18;
-        ctx.fillStyle = '#380508';
-        ctx.beginPath();
-        ctx.ellipse(hx, headY + headRy * 0.45, headRx * 0.36, Math.max(1.5, headRy * open), 0, 0, TAU);
-        ctx.fill();
-        // Blood streaks dripping down chin
-        ctx.fillStyle = 'rgba(130,8,14,0.75)';
-        ctx.fillRect(hx - headRx * 0.2, headY + headRy * 0.56, headRx * 0.14, headRy * 0.32);
-        ctx.fillRect(hx + headRx * 0.08, headY + headRy * 0.58, headRx * 0.12, headRy * 0.26);
+        if (e.faction !== 'zombie') {
+          // Focused living human eyes + tactical mask/bandana
+          if (!look.visor) {
+            ctx.fillStyle = '#f2f0ec';
+            ctx.beginPath();
+            ctx.ellipse(hx - headRx * 0.34, eyeY, headRx * 0.19, headRy * 0.1, 0, 0, TAU);
+            ctx.ellipse(hx + headRx * 0.34, eyeY, headRx * 0.19, headRy * 0.1, 0, 0, TAU);
+            ctx.fill();
+            ctx.fillStyle = '#1d1c1b';
+            ctx.beginPath();
+            ctx.arc(hx - headRx * 0.34, eyeY, Math.max(1, headRx * 0.08), 0, TAU);
+            ctx.arc(hx + headRx * 0.34, eyeY, Math.max(1, headRx * 0.08), 0, TAU);
+            ctx.fill();
+          }
+          if (look.mask) {
+            ctx.fillStyle = look.mask;
+            ctx.beginPath();
+            ctx.ellipse(hx, headY + headRy * 0.42, headRx * 0.84, headRy * 0.48, 0, 0, TAU);
+            ctx.fill();
+          } else {
+            ctx.fillStyle = '#5a2d28';
+            ctx.fillRect(hx - headRx * 0.26, headY + headRy * 0.42, headRx * 0.52, Math.max(1.5, headRy * 0.1));
+          }
+        } else {
+          // Deep sunken dark eye sockets (zombie)
+          ctx.fillStyle = 'rgba(18,12,16,0.72)';
+          ctx.beginPath();
+          ctx.ellipse(hx - headRx * 0.36, eyeY, headRx * 0.24, headRy * 0.16, 0.12, 0, TAU);
+          ctx.ellipse(hx + headRx * 0.36, eyeY, headRx * 0.24, headRy * 0.16, -0.12, 0, TAU);
+          ctx.fill();
+          // Glowing infected irises
+          ctx.fillStyle = e.state === 'windup' || e.state === 'strike' ? '#ff3030' : e.aggro ? '#f26a4b' : '#dce6b8';
+          ctx.beginPath();
+          ctx.arc(hx - headRx * 0.36, eyeY, Math.max(1.1, headRx * 0.13), 0, TAU);
+          ctx.arc(hx + headRx * 0.36, eyeY, Math.max(1.1, headRx * 0.13), 0, TAU);
+          ctx.fill();
+          // Gaunt hollow nose & gaping bloody screaming mouth
+          ctx.fillStyle = 'rgba(20,10,12,0.55)';
+          ctx.beginPath();
+          ctx.arc(hx, headY + headRy * 0.14, Math.max(1, headRx * 0.1), 0, TAU);
+          ctx.fill();
+          const open = e.state === 'windup' || e.state === 'strike' ? 0.34 : 0.18;
+          ctx.fillStyle = '#380508';
+          ctx.beginPath();
+          ctx.ellipse(hx, headY + headRy * 0.45, headRx * 0.36, Math.max(1.5, headRy * open), 0, 0, TAU);
+          ctx.fill();
+          // Blood streaks dripping down chin
+          ctx.fillStyle = 'rgba(130,8,14,0.75)';
+          ctx.fillRect(hx - headRx * 0.2, headY + headRy * 0.56, headRx * 0.14, headRy * 0.32);
+          ctx.fillRect(hx + headRx * 0.08, headY + headRy * 0.58, headRx * 0.12, headRy * 0.26);
+        }
       }
     }
 
@@ -1590,7 +1763,18 @@ export class FpsRenderer {
       const by = topY - bh - 6 - bob;
       ctx.fillStyle = 'rgba(0,0,0,0.65)';
       ctx.fillRect(sx - bw * 0.5, by, bw, bh);
-      ctx.fillStyle = '#e0282e';
+      ctx.fillStyle =
+        e.faction === 'zombie'
+          ? '#e0282e'
+          : e.faction === 'modern'
+            ? '#34d399'
+            : e.faction === 'ancient'
+              ? '#38bdf8'
+              : e.faction === 'wild'
+                ? '#facc15'
+                : e.faction === 'alien'
+                  ? '#c06aff'
+                  : '#f59e0b';
       ctx.fillRect(sx - bw * 0.5, by, bw * clamp(e.hp / e.maxHp, 0, 1), bh);
     }
   }
@@ -1649,6 +1833,27 @@ export class FpsRenderer {
       ctx.fillStyle = '#ffe8a0';
       ctx.beginPath();
       ctx.arc(sx, sy, sr, 0, TAU);
+      ctx.fill();
+    }
+    // Hostile human bullets (bright orange-red tracers in 3D!)
+    for (const b of g.enemyBullets) {
+      const dx = b.x - px;
+      const dy = b.y - py;
+      const cz = dx * fx + dy * fy;
+      if (cz <= 8 || cz > MAX_DIST) continue;
+      const cx = dx * rx + dy * ry;
+      const sx = W * 0.5 + (cx / cz) * projDist;
+      const sy = horizon - ((42 - eyeZ) / cz) * projDist;
+      const colIdx = clamp(Math.floor(sx / colW), 0, nCols - 1);
+      if (cz >= this.wallZ[colIdx]) continue;
+      const sr = clamp((4.2 * projDist) / cz, 2.2, 13);
+      ctx.fillStyle = '#ff4a20';
+      ctx.beginPath();
+      ctx.arc(sx, sy, sr, 0, TAU);
+      ctx.fill();
+      ctx.fillStyle = '#fff3b8';
+      ctx.beginPath();
+      ctx.arc(sx, sy, sr * 0.45, 0, TAU);
       ctx.fill();
     }
 
@@ -1712,6 +1917,11 @@ export class FpsRenderer {
     const breath = Math.sin(g.time * 2.1) * 5 * u;
 
     ctx.save();
+    if ((g.bombEquipped || g.bombThrowT > 0) && !p.dead) {
+      this.drawBombViewmodel(g, ctx, W, H, bobX, bobY, breath, u);
+      ctx.restore();
+      return;
+    }
     if (p.weapon === 0) {
       // --- 4-HIT SAMURAI KATANA VIEWMODEL (MATCHING REFERENCE CHOREOGRAPHY!) ---
       let swingX = 0;
@@ -2104,6 +2314,89 @@ export class FpsRenderer {
       ctx.fill();
     }
     ctx.restore();
+  }
+
+  private drawBombViewmodel(
+    g: Game,
+    ctx: CanvasRenderingContext2D,
+    W: number,
+    H: number,
+    bobX: number,
+    bobY: number,
+    breath: number,
+    u: number,
+  ) {
+    const kind: BombKind = g.bombThrowT > 0 ? g.bombThrowKind : g.selectedBomb;
+    const sp = BOMB_SPECS.find((b) => b.kind === kind);
+    const f = g.bombThrowT > 0 ? clamp(1 - g.bombThrowT / 0.3, 0, 1) : 0;
+    const wind = f === 0 ? 0 : f < 0.25 ? -f / 0.25 : f < 0.58 ? -1 + ((f - 0.25) / 0.33) * 2.4 : 1.4 - ((f - 0.58) / 0.42) * 1.4;
+    const gx = W * 0.64 + bobX * 0.6 - wind * 150 * u;
+    const gy = H * 0.8 + bobY * 0.6 + breath - wind * 170 * u;
+    if (f >= 0.42 && f <= 0.92) return;
+
+    ctx.translate(gx, gy);
+    ctx.rotate(-0.14 - wind * 0.45);
+    ctx.scale(u, u);
+
+    // Forearm + gloved samurai hand holding bomb
+    ctx.fillStyle = '#1f232b';
+    ctx.beginPath();
+    ctx.roundRect(10, 42, 74, 210, 24);
+    ctx.fill();
+    ctx.fillStyle = '#d1a887';
+    ctx.beginPath();
+    ctx.roundRect(-24, -18, 86, 82, 26);
+    ctx.fill();
+
+    if (kind === 'c4') {
+      ctx.fillStyle = '#383d3b';
+      ctx.fillRect(-70, -118, 128, 92);
+      ctx.strokeStyle = '#ff2e4c';
+      ctx.lineWidth = 6;
+      ctx.strokeRect(-70, -118, 128, 92);
+      ctx.fillStyle = '#101418';
+      ctx.fillRect(-52, -98, 92, 34);
+      ctx.fillStyle = '#ff5a6e';
+      ctx.font = "700 22px 'Oswald','Arial Narrow',sans-serif";
+      ctx.textAlign = 'center';
+      ctx.fillText('7355608', -6, -73);
+      ctx.fillStyle = Math.sin(g.time * 16) > 0 ? '#ff2030' : '#4a0c12';
+      ctx.beginPath();
+      ctx.arc(36, -42, 10, 0, TAU);
+      ctx.fill();
+    } else if (kind === 'molotov') {
+      ctx.fillStyle = '#92400e';
+      ctx.beginPath();
+      ctx.ellipse(-6, -68, 42, 62, 0, 0, TAU);
+      ctx.fill();
+      ctx.fillStyle = '#b45309';
+      ctx.fillRect(-20, -158, 28, 44);
+      ctx.fillStyle = '#e5d5b7';
+      ctx.fillRect(-16, -186, 20, 32);
+      const flick = 1 + Math.sin(g.time * 24) * 0.16;
+      ctx.fillStyle = '#ff7b18';
+      ctx.beginPath();
+      ctx.arc(-6, -196, 24 * flick, 0, TAU);
+      ctx.fill();
+      ctx.fillStyle = '#fff59d';
+      ctx.beginPath();
+      ctx.arc(-6, -196, 12 * flick, 0, TAU);
+      ctx.fill();
+    } else {
+      ctx.fillStyle = kind === 'he' ? '#3d4f3a' : kind === 'flash' ? '#d8e4ec' : '#64748b';
+      ctx.beginPath();
+      ctx.roundRect(-48, -138, 86, 122, 34);
+      ctx.fill();
+      ctx.fillStyle = sp?.color ?? '#ff6438';
+      ctx.fillRect(-48, -94, 86, 18);
+      ctx.fillStyle = '#1e242b';
+      ctx.fillRect(-26, -162, 42, 26);
+      ctx.strokeStyle = '#cbd5e1';
+      ctx.lineWidth = 6;
+      ctx.beginPath();
+      ctx.arc(28, -152, 18, 0, TAU);
+      ctx.stroke();
+    }
   }
 
   private drawMuzzleFlash(ctx: CanvasRenderingContext2D, mx: number, my: number, r: number) {

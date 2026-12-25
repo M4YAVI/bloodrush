@@ -1,6 +1,8 @@
 import { CH_X, CH_Y, CHUNK, MAP_H, MAP_W, PROJ, type Obstacle, type World } from './world';
 import { clamp, mkCanvas, rand, TAU } from './util';
 
+export type BloodKind = 'red' | 'yellow' | 'purple' | 'green';
+
 interface Drop {
   x: number;
   y: number;
@@ -12,6 +14,7 @@ interface Drop {
   life: number;
   mist: boolean;
   fresh: number;
+  kind: BloodKind;
 }
 interface Rivulet {
   x: number;
@@ -22,6 +25,7 @@ interface Rivulet {
   life: number;
   max: number;
   acc: number;
+  kind: BloodKind;
 }
 interface Lobe {
   ox: number;
@@ -38,6 +42,7 @@ interface Pool {
   glint: number;
   rivs: number;
   age: number;
+  kind: BloodKind;
 }
 interface Puff {
   x: number;
@@ -49,10 +54,11 @@ interface Puff {
   max: number;
   vx: number;
   vy: number;
+  kind: BloodKind;
 }
 interface Tile {
-  gc: HTMLCanvasElement;
-  g: CanvasRenderingContext2D;
+  gc: HTMLCanvasElement | null;
+  g: CanvasRenderingContext2D | null;
   wc: HTMLCanvasElement | null;
   w: CanvasRenderingContext2D | null;
   wetT: number;
@@ -74,13 +80,14 @@ export interface SprayOpts {
   vz1?: number;
   fresh?: number;
   pow?: number;
+  kind?: BloodKind;
 }
 
 const GRAV = 900;
-export const WG = 16;
+export const WG = 32;
 export const WCOLS = MAP_W / WG;
 export const WROWS = MAP_H / WG;
-const MAX_DROPS = 3400;
+const MAX_DROPS = 2600;
 const SL = Math.hypot(0.35, 1);
 const SLOPE_X = 0.35 / SL;
 const SLOPE_Y = 1 / SL;
@@ -98,19 +105,55 @@ export class BloodSystem {
   private wet = new Float32Array(WCOLS * WROWS);
   private wetPal: string[] = [];
   private dryPal: string[] = [];
+  private yellowWetPal: string[] = [];
+  private yellowDryPal: string[] = [];
+  private purpleWetPal: string[] = [];
+  private purpleDryPal: string[] = [];
+  private greenWetPal: string[] = [];
+  private greenDryPal: string[] = [];
   private fadeTimer = 0;
   private decayTimer = 0;
 
   constructor(private world: World) {
-    for (const c of world.chunks) {
-      this.tiles.push({ gc: c, g: c.getContext('2d')!, wc: null, w: null, wetT: -999, active: false });
+    for (let i = 0; i < CH_X * CH_Y; i++) {
+      this.tiles.push({ gc: null, g: null, wc: null, w: null, wetT: -999, active: false });
     }
+    // 1. Humans (modern soldiers, ancient warriors, raiders, player): PURE CRIMSON RED
     for (let i = 0; i < 16; i++) this.wetPal.push(`rgba(${112 + i * 5},${3 + Math.floor(i * 0.5)},${7 + Math.floor(i * 0.5)},0.95)`);
     for (let i = 0; i < 8; i++) this.dryPal.push(`rgba(${54 + i * 5},${6 + Math.floor(i * 0.4)},${8 + (i % 3)},0.92)`);
+    // 2. Wild Animals & Dinosaurs: BRIGHT GOLDEN YELLOW
+    for (let i = 0; i < 16; i++) this.yellowWetPal.push(`rgba(${198 + i * 3},${152 + i * 5},${8 + i * 2},0.94)`);
+    for (let i = 0; i < 8; i++) this.yellowDryPal.push(`rgba(${112 + i * 8},${84 + i * 6},${6 + i * 2},0.92)`);
+    // 3. Aliens: NEON ROYAL VIOLET PURPLE
+    for (let i = 0; i < 16; i++) this.purpleWetPal.push(`rgba(${128 + i * 6},${22 + i * 2},${176 + i * 5},0.94)`);
+    for (let i = 0; i < 8; i++) this.purpleDryPal.push(`rgba(${64 + i * 6},${14 + i * 2},${92 + i * 6},0.92)`);
+    // 4. Zombies: TOXIC ACID GREEN
+    for (let i = 0; i < 16; i++) this.greenWetPal.push(`rgba(${24 + i * 4},${156 + i * 6},${44 + i * 3},0.94)`);
+    for (let i = 0; i < 8; i++) this.greenDryPal.push(`rgba(${16 + i * 3},${74 + i * 7},${22 + i * 3},0.92)`);
+  }
+
+  private ensureTile(tx: number, ty: number): Tile {
+    const t = this.tiles[ty * CH_X + tx];
+    if (!t.gc) {
+      t.gc = this.world.ensureChunk(tx, ty);
+      t.g = t.gc.getContext('2d')!;
+    }
+    return t;
   }
 
   // ------------------------------------------------------------ stamping
-  private stamp(x: number, y: number, rx: number, ry: number, ang: number, fresh: number, hl: boolean, dryOnly = false, ga = 1) {
+  private stamp(
+    x: number,
+    y: number,
+    rx: number,
+    ry: number,
+    ang: number,
+    fresh: number,
+    hl: boolean,
+    dryOnly = false,
+    ga = 1,
+    kind: BloodKind = 'red',
+  ) {
     if (x < 0 || y < 0 || x >= MAP_W || y >= MAP_H) return;
     const m = Math.max(rx, ry) + 1.5;
     const tx0 = Math.max(0, Math.floor((x - m) / CHUNK));
@@ -119,17 +162,42 @@ export class BloodSystem {
     const ty1 = Math.min(CH_Y - 1, Math.floor((y + m) / CHUNK));
     const wi = clamp(Math.floor(fresh * 15), 0, 15);
     const di = dryOnly ? 1 : Math.floor(Math.random() * 6);
+    const dryCol =
+      kind === 'yellow'
+        ? this.yellowDryPal[di]
+        : kind === 'purple'
+          ? this.purpleDryPal[di]
+          : kind === 'green'
+            ? this.greenDryPal[di]
+            : this.dryPal[di];
+    const wetCol =
+      kind === 'yellow'
+        ? this.yellowWetPal[wi]
+        : kind === 'purple'
+          ? this.purpleWetPal[wi]
+          : kind === 'green'
+            ? this.greenWetPal[wi]
+            : this.wetPal[wi];
+    const hlCol =
+      kind === 'yellow'
+        ? 'rgba(255,248,185,0.42)'
+        : kind === 'purple'
+          ? 'rgba(232,185,255,0.40)'
+          : kind === 'green'
+            ? 'rgba(205,255,205,0.40)'
+            : 'rgba(255,165,155,0.30)';
     for (let ty = ty0; ty <= ty1; ty++) {
       for (let tx = tx0; tx <= tx1; tx++) {
-        const t = this.tiles[ty * CH_X + tx];
+        const t = this.ensureTile(tx, ty);
+        const g = t.g!;
         const lx = x - tx * CHUNK;
         const ly = y - ty * CHUNK;
-        if (ga < 1) t.g.globalAlpha = ga;
-        t.g.fillStyle = this.dryPal[di];
-        t.g.beginPath();
-        t.g.ellipse(lx, ly, rx, ry, ang, 0, TAU);
-        t.g.fill();
-        if (ga < 1) t.g.globalAlpha = 1;
+        if (ga < 1) g.globalAlpha = ga;
+        g.fillStyle = dryCol;
+        g.beginPath();
+        g.ellipse(lx, ly, rx, ry, ang, 0, TAU);
+        g.fill();
+        if (ga < 1) g.globalAlpha = 1;
         if (!dryOnly) {
           if (!t.wc) {
             t.wc = mkCanvas(CHUNK, CHUNK);
@@ -137,12 +205,12 @@ export class BloodSystem {
           }
           const w = t.w!;
           if (ga < 1) w.globalAlpha = ga;
-          w.fillStyle = this.wetPal[wi];
+          w.fillStyle = wetCol;
           w.beginPath();
           w.ellipse(lx, ly, rx, ry, ang, 0, TAU);
           w.fill();
           if (hl && rx > 2.2) {
-            w.fillStyle = 'rgba(255,165,155,0.30)';
+            w.fillStyle = hlCol;
             w.beginPath();
             w.ellipse(lx - rx * 0.25, ly - ry * 0.3, rx * 0.38, ry * 0.24, ang - 0.5, 0, TAU);
             w.fill();
@@ -199,6 +267,7 @@ export class BloodSystem {
   spray(o: SprayOpts) {
     const n = Math.round(o.n * this.amount);
     const z0 = o.z ?? 20;
+    const kind: BloodKind = o.kind ?? 'red';
     for (let i = 0; i < n && this.drops.length < MAX_DROPS; i++) {
       const a = o.ang + (Math.random() + Math.random() - 1) * o.spread;
       const k = Math.pow(Math.random(), o.pow ?? 2.2);
@@ -218,12 +287,13 @@ export class BloodSystem {
         life: 1,
         mist: false,
         fresh: o.fresh ?? rand(0.4, 1),
+        kind,
       });
       this.litres += r * r * r * 0.00007;
     }
   }
 
-  mist(x: number, y: number, z: number, ang: number, n: number) {
+  mist(x: number, y: number, z: number, ang: number, n: number, kind: BloodKind = 'red') {
     const c = Math.round(n * this.amount);
     for (let i = 0; i < c && this.drops.length < MAX_DROPS; i++) {
       const a = ang + (Math.random() + Math.random() - 1) * 1.0;
@@ -239,44 +309,45 @@ export class BloodSystem {
         life: rand(0.3, 0.7),
         mist: true,
         fresh: 1,
+        kind,
       });
     }
     const pc = Math.min(4, Math.round(2 * this.amount));
     for (let i = 0; i < pc; i++) {
       const a = ang + rand(-0.6, 0.6);
       const sp = rand(30, 90);
-      this.puffs.push({ x, y, z: z + rand(-4, 4), r: rand(5, 9), vr: rand(30, 60), life: rand(0.35, 0.6), max: 0.6, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp });
+      this.puffs.push({ x, y, z: z + rand(-4, 4), r: rand(5, 9), vr: rand(30, 60), life: rand(0.35, 0.6), max: 0.6, vx: Math.cos(a) * sp, vy: Math.sin(a) * sp, kind });
     }
   }
 
   /** arterial spurt */
-  spurt(x: number, y: number, z: number, ang: number, power: number) {
-    this.spray({ x, y, z, ang, spread: 0.14, n: 12 * power, v0: 180, v1: 380, r0: 1.3, r1: 3.4, vz0: 70, vz1: 190, fresh: 1, pow: 1.4 });
+  spurt(x: number, y: number, z: number, ang: number, power: number, kind: BloodKind = 'red') {
+    this.spray({ x, y, z, ang, spread: 0.14, n: 12 * power, v0: 180, v1: 380, r0: 1.3, r1: 3.4, vz0: 70, vz1: 190, fresh: 1, pow: 1.4, kind });
   }
 
-  drip(x: number, y: number, z: number) {
+  drip(x: number, y: number, z: number, kind: BloodKind = 'red') {
     if (this.drops.length >= MAX_DROPS) return;
-    this.drops.push({ x, y, z, vx: rand(-14, 14), vy: rand(-14, 14), vz: rand(-10, 20), r: rand(1.2, 2.3), life: 1, mist: false, fresh: rand(0.5, 1) });
+    this.drops.push({ x, y, z, vx: rand(-14, 14), vy: rand(-14, 14), vz: rand(-10, 20), r: rand(1.2, 2.3), life: 1, mist: false, fresh: rand(0.5, 1), kind });
   }
 
   /** immediate heavy splash on the floor */
-  groundSplat(x: number, y: number, ang: number, size: number) {
+  groundSplat(x: number, y: number, ang: number, size: number, kind: BloodKind = 'red') {
     const n = Math.round((3 + size * 3) * this.amount);
     for (let i = 0; i < n; i++) {
       const d = rand(0, 26 * size);
       const px = x + Math.cos(ang) * d + rand(-8, 8);
       const py = y + Math.sin(ang) * d + rand(-8, 8);
       const r = rand(3, 8) * Math.sqrt(size);
-      this.stamp(px, py, r * rand(1.1, 1.8), r * rand(0.6, 1), ang + rand(-0.4, 0.4), rand(0.6, 1), true);
+      this.stamp(px, py, r * rand(1.1, 1.8), r * rand(0.6, 1), ang + rand(-0.4, 0.4), rand(0.6, 1), true, false, 1, kind);
       if (Math.random() < 0.6) {
         const dd = rand(10, 40) * size;
-        this.stamp(px + Math.cos(ang) * dd, py + Math.sin(ang) * dd, rand(0.8, 2.2), rand(0.7, 1.6), ang, 0.8, true);
+        this.stamp(px + Math.cos(ang) * dd, py + Math.sin(ang) * dd, rand(0.8, 2.2), rand(0.7, 1.6), ang, 0.8, true, false, 1, kind);
       }
     }
     this.litres += size * 0.02;
   }
 
-  addPool(x: number, y: number, size: number, dry = false) {
+  addPool(x: number, y: number, size: number, dry = false, kind: BloodKind = 'red') {
     const lobes: Lobe[] = [];
     const n = 5 + Math.floor(size * 3);
     for (let i = 0; i < n; i++) {
@@ -287,29 +358,29 @@ export class BloodSystem {
     if (dry) {
       for (const l of lobes) {
         for (let k = 0; k < 3; k++) {
-          this.stamp(x + l.ox + rand(-2, 2), y + l.oy + rand(-2, 2), l.max * rand(0.7, 1), l.max * rand(0.65, 0.95), rand(0, 3), 0.2, false, true);
+          this.stamp(x + l.ox + rand(-2, 2), y + l.oy + rand(-2, 2), l.max * rand(0.7, 1), l.max * rand(0.65, 0.95), rand(0, 3), 0.2, false, true, 1, kind);
         }
       }
       return;
     }
-    this.pools.push({ x, y, lobes, timer: 0, glint: 0.3, rivs: 0, age: 0 });
+    this.pools.push({ x, y, lobes, timer: 0, glint: 0.3, rivs: 0, age: 0, kind });
   }
 
-  addRivulet(x: number, y: number, ang?: number) {
+  addRivulet(x: number, y: number, ang?: number, kind: BloodKind = 'red') {
     if (this.rivs.length > 70) return;
     const a = ang ?? Math.atan2(SLOPE_Y, SLOPE_X) + rand(-0.9, 0.9);
     const life = rand(2.5, 6);
-    this.rivs.push({ x, y, a, speed: rand(14, 30), r: rand(1.4, 2.6), life, max: life, acc: 0 });
+    this.rivs.push({ x, y, a, speed: rand(14, 30), r: rand(1.4, 2.6), life, max: life, acc: 0, kind });
   }
 
-  smear(x0: number, y0: number, x1: number, y1: number, w: number, fresh = 0.8, ga = 1) {
+  smear(x0: number, y0: number, x1: number, y1: number, w: number, fresh = 0.8, ga = 1, kind: BloodKind = 'red') {
     const d = Math.hypot(x1 - x0, y1 - y0);
     if (d < 0.5) return;
     const a = Math.atan2(y1 - y0, x1 - x0);
     const n = Math.max(1, Math.ceil(d / 3));
     for (let i = 0; i <= n; i++) {
       const t = i / n;
-      this.stamp(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, 3.4, w * rand(0.85, 1.1), a, fresh, false, false, ga);
+      this.stamp(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, 3.4, w * rand(0.85, 1.1), a, fresh, false, false, ga, kind);
     }
   }
 
@@ -378,7 +449,7 @@ export class BloodSystem {
       if (!remove && d.mist) {
         d.life -= dt;
         if (d.life <= 0) {
-          this.stamp(d.x, d.y, rand(0.6, 1.1), rand(0.5, 0.9), 0, 0.8, false, false, 0.6);
+          this.stamp(d.x, d.y, rand(0.6, 1.1), rand(0.5, 0.9), 0, 0.8, false, false, 0.6, d.kind);
           remove = true;
         }
       }
@@ -417,7 +488,7 @@ export class BloodSystem {
         if (l.r < l.max) {
           const g = l.rate * 0.07 * (1 - (l.r / l.max) * 0.75) + 0.06;
           l.r = Math.min(l.max, l.r + g);
-          this.stamp(p.x + l.ox + rand(-0.8, 0.8), p.y + l.oy + rand(-0.8, 0.8), l.r * rand(0.96, 1.05), l.r * rand(0.9, 1.0), rand(0, 3), 0.5, false);
+          this.stamp(p.x + l.ox + rand(-0.8, 0.8), p.y + l.oy + rand(-0.8, 0.8), l.r * rand(0.96, 1.05), l.r * rand(0.9, 1.0), rand(0, 3), 0.5, false, false, 1, p.kind);
           this.litres += g * l.r * 0.0007;
           grown = true;
         }
@@ -430,7 +501,7 @@ export class BloodSystem {
       }
       if (p.age > 1.2 && p.rivs < 3 && Math.random() < 0.06) {
         const l = p.lobes[Math.floor(Math.random() * p.lobes.length)];
-        this.addRivulet(p.x + l.ox, p.y + l.oy);
+        this.addRivulet(p.x + l.ox, p.y + l.oy, undefined, p.kind);
         p.rivs++;
       }
       if (!grown) {
@@ -452,7 +523,7 @@ export class BloodSystem {
       const nx = r.x + Math.cos(r.a) * sp * dt;
       const ny = r.y + Math.sin(r.a) * sp * dt;
       if (r.life <= 0 || this.world.solidAt(nx, ny)) {
-        this.stamp(r.x, r.y, r.r * 1.5, r.r * 1.3, 0, 0.6, true);
+        this.stamp(r.x, r.y, r.r * 1.5, r.r * 1.3, 0, 0.6, true, false, 1, r.kind);
         this.rivs[i] = this.rivs[this.rivs.length - 1];
         this.rivs.pop();
         continue;
@@ -463,7 +534,7 @@ export class BloodSystem {
       if (r.acc > 2) {
         r.acc = 0;
         const rr = r.r * (0.55 + 0.45 * k);
-        this.stamp(r.x, r.y, rr * 1.4, rr, r.a, 0.55, false);
+        this.stamp(r.x, r.y, rr * 1.4, rr, r.a, 0.55, false, false, 1, r.kind);
       }
     }
   }
@@ -474,9 +545,9 @@ export class BloodSystem {
       const faceH = o.height * PROJ;
       const v = clamp(faceH - d.z * PROJ, 1.5, Math.max(2, faceH - 1));
       if (o.splats.length < 40) o.splats.push({ u: clamp(d.x - o.x, 2, o.w - 2), v, r: d.r * 0.9 + 0.4 });
-      this.stamp(d.x, o.y + o.h + 2, d.r * 1.3, d.r * 0.8, 0, d.fresh, true);
+      this.stamp(d.x, o.y + o.h + 2, d.r * 1.3, d.r * 0.8, 0, d.fresh, true, false, 1, d.kind);
     } else if (!d.mist) {
-      this.stamp(px, py, d.r * 1.3, d.r * 0.9, Math.atan2(d.vy, d.vx), d.fresh, true);
+      this.stamp(px, py, d.r * 1.3, d.r * 0.9, Math.atan2(d.vy, d.vx), d.fresh, true, false, 1, d.kind);
     }
   }
 
@@ -484,22 +555,22 @@ export class BloodSystem {
     const sp = Math.hypot(d.vx, d.vy);
     const ang = Math.atan2(d.vy, d.vx);
     if (d.mist) {
-      this.stamp(d.x, d.y, rand(0.6, 1.2), rand(0.5, 0.9), ang, 0.8, false, false, 0.7);
+      this.stamp(d.x, d.y, rand(0.6, 1.2), rand(0.5, 0.9), ang, 0.8, false, false, 0.7, d.kind);
       return;
     }
     const stretch = 1 + Math.min(sp / 170, 3.2);
     const R = d.r * 1.35;
     const rx = R * Math.sqrt(stretch);
     const ry = (R / Math.sqrt(stretch)) * 1.05;
-    this.stamp(d.x, d.y, rx, ry, ang, d.fresh, true);
+    this.stamp(d.x, d.y, rx, ry, ang, d.fresh, true, false, 1, d.kind);
     if (d.r > 2.2 && sp > 130) {
       const n = Math.min(4, Math.floor(d.r * 0.9));
       for (let k = 0; k < n; k++) {
         const dd = rand(rx, rx * 2.6 + 6);
-        this.stamp(d.x + Math.cos(ang) * dd + rand(-3, 3), d.y + Math.sin(ang) * dd + rand(-3, 3), rand(0.6, 1.5), rand(0.5, 1.1), ang, d.fresh, false);
+        this.stamp(d.x + Math.cos(ang) * dd + rand(-3, 3), d.y + Math.sin(ang) * dd + rand(-3, 3), rand(0.6, 1.5), rand(0.5, 1.1), ang, d.fresh, false, false, 1, d.kind);
       }
     }
-    if (d.r > 3 && Math.random() < 0.18) this.addRivulet(d.x, d.y, ang + rand(-0.5, 0.5));
+    if (d.r > 3 && Math.random() < 0.18) this.addRivulet(d.x, d.y, ang + rand(-0.5, 0.5), d.kind);
   }
 
   // ------------------------------------------------------------ rendering
@@ -510,8 +581,8 @@ export class BloodSystem {
     const cy1 = clamp(Math.floor(y1 / CHUNK), 0, CH_Y - 1);
     for (let cy = cy0; cy <= cy1; cy++)
       for (let cx = cx0; cx <= cx1; cx++) {
-        const t = this.tiles[cy * CH_X + cx];
-        ctx.drawImage(t.gc, cx * CHUNK, cy * CHUNK);
+        const t = this.ensureTile(cx, cy);
+        ctx.drawImage(t.gc!, cx * CHUNK, cy * CHUNK);
         if (t.wc && t.active) ctx.drawImage(t.wc, cx * CHUNK, cy * CHUNK);
       }
   }
@@ -522,8 +593,15 @@ export class BloodSystem {
     for (const p of this.puffs) {
       const sy = p.y - p.z * PROJ;
       if (p.x < x0 - 30 || p.x > x1 + 30 || sy < y0 - 30 || sy > y1 + 30) continue;
-      ctx.globalAlpha = clamp(p.life / p.max, 0, 1) * 0.2;
-      ctx.fillStyle = 'rgb(170,14,20)';
+      ctx.globalAlpha = clamp(p.life / p.max, 0, 1) * 0.22;
+      ctx.fillStyle =
+        p.kind === 'yellow'
+          ? 'rgb(250,208,32)'
+          : p.kind === 'purple'
+            ? 'rgb(176,54,240)'
+            : p.kind === 'green'
+              ? 'rgb(42,224,78)'
+              : 'rgb(170,14,20)';
       ctx.beginPath();
       ctx.arc(p.x, sy, p.r, 0, TAU);
       ctx.fill();
@@ -543,7 +621,29 @@ export class BloodSystem {
       const ny = sp > 1 ? vsy / sp : 0;
       const ax = d.x - nx * len;
       const ay = sy - ny * len;
-      if (d.mist) {
+      if (d.kind === 'yellow' || d.kind === 'purple' || d.kind === 'green') {
+        // Strict per-faction airborne droplets: zero red cross-contamination!
+        ctx.globalAlpha = d.mist ? clamp(d.life * 2.2, 0, 0.85) : 0.96;
+        ctx.strokeStyle =
+          d.kind === 'yellow'
+            ? d.fresh > 0.7 ? '#ffe038' : '#c99408'
+            : d.kind === 'purple'
+              ? d.fresh > 0.7 ? '#cc4aff' : '#7e1cb8'
+              : d.fresh > 0.7 ? '#42f568' : '#1b9c3a';
+        ctx.lineWidth = d.r * 2.1;
+        ctx.beginPath();
+        ctx.moveTo(ax, ay);
+        ctx.lineTo(d.x, sy);
+        ctx.stroke();
+        if (d.r > 2 && !d.mist) {
+          ctx.globalAlpha = 0.5;
+          ctx.fillStyle = d.kind === 'yellow' ? '#fffbd0' : d.kind === 'purple' ? '#f3d8ff' : '#d6ffde';
+          ctx.beginPath();
+          ctx.arc(d.x - d.r * 0.3, sy - d.r * 0.35, d.r * 0.34, 0, TAU);
+          ctx.fill();
+        }
+      } else if (d.mist) {
+        ctx.strokeStyle = 'rgb(132,8,14)';
         ctx.globalAlpha = clamp(d.life * 2.2, 0, 0.85);
         ctx.lineWidth = d.r * 2;
         ctx.beginPath();
